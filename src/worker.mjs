@@ -17,7 +17,7 @@ export default {async fetch(request,env){
  if(!path.startsWith('/api/')){
   const file=path==='/'?'index.html':path.slice(1);
   if(!Object.hasOwn(assets,file)) return new Response('No encontrado',{status:404});
-  return new Response(file.endsWith('.png')?Uint8Array.from(atob(assets[file]),c=>c.charCodeAt(0)):assets[file],{headers:{'Content-Type':types[file],'X-Content-Type-Options':'nosniff','Cache-Control':'no-cache','Referrer-Policy':'no-referrer'}});
+  return new Response(file.endsWith('.png')?Uint8Array.from(atob(assets[file]),c=>c.charCodeAt(0)):assets[file],{headers:{'Content-Type':types[file],'X-Content-Type-Options':'nosniff','Cache-Control':'no-cache','Referrer-Policy':file==='index.html'?'strict-origin-when-cross-origin':'no-referrer'}});
  }
  try{
   const db=env.DB;

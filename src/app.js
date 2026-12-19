@@ -299,13 +299,21 @@ function locate(){
 }
 async function radar(){
  const generation=++radarGeneration;
- main.innerHTML='<h1>Free Roam</h1><div class="card row between"><span class="chip" id="radar-state">'+(share?'Ubicación compartida':'Ghost Mode')+'</span><div class="row" id="radar-tools"></div></div><div id="map" aria-label="Mapa de exploración"></div><h2 class="section">Jugadores visibles</h2><div class="grid" id="visible-players"></div>';
+ main.innerHTML='<h1>Free Roam</h1><div class="card row between"><span class="chip" id="radar-state">'+(share?'Ubicación compartida':'Ghost Mode')+'</span><div class="row" id="radar-tools"></div></div><div id="map" aria-label="Mapa de exploración"></div><p id="map-load-status" role="status" hidden></p><h2 class="section">Jugadores visibles</h2><div class="grid" id="visible-players"></div>';
  $('#radar-tools').append(button('Centrarme',async()=>{const fix=await locate();position=[fix.coords.latitude,fix.coords.longitude];renderOwn(true);}),button('Compartir ubicación',shareForm,'primary'),button('Activar Ghost Mode',ghost),button('Eventos',events));
  try{
   const L=await loadMap();
   if(generation!==radarGeneration||route()!=='radar')return;
   map=L.map('map',{minZoom:2,maxZoom:19}).setView(position||[0,0],position?13:2);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}).addTo(map);
+  const tileStatus=$('#map-load-status');
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
+   maxZoom:19,
+   attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+  }).on('loading',()=>{tileStatus.hidden=true;}).on('tileerror',event=>{
+   event.tile.style.visibility='hidden';
+   tileStatus.textContent='No pudimos cargar parte del mapa. Intenta abrir Free Roam de nuevo en unos minutos.';
+   tileStatus.hidden=false;
+  }).addTo(map);
   radarLayer=L.layerGroup().addTo(map);
   if(position)renderOwn(false);
  }catch(error){if(generation===radarGeneration&&$('#map'))$('#map').textContent=error.message;}
