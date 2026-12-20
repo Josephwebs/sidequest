@@ -291,20 +291,40 @@ async function loadMap(){
  return mapLibrary;
 }
 function locate(){
- if(demo)return Promise.reject(new Error('La ubicación personal está desactivada en la demo.'));
  return new Promise((resolve,reject)=>{
   if(!navigator.geolocation){reject(new Error('El navegador no permite acceder a la ubicación.'));return;}
-  navigator.geolocation.getCurrentPosition(resolve,()=>reject(new Error('No se pudo acceder a la ubicación. Revisa el permiso del navegador.')),{timeout:12000,maximumAge:15000});
+  navigator.geolocation.getCurrentPosition(resolve,()=>reject(new Error('No se pudo acceder a la ubicación. Revisa el permiso del navegador.')),{timeout:12000,maximumAge:15000,enableHighAccuracy:true});
  });
 }
+const radarOrigin=[-33.45,-70.66];
+let nearbyRadius=10;
+let positionAccuracy;
+let accuracyRing;
 async function radar(){
  const generation=++radarGeneration;
- main.innerHTML='<h1>Free Roam</h1><div class="card row between"><span class="chip" id="radar-state">'+(share?'Ubicación compartida':'Ghost Mode')+'</span><div class="row" id="radar-tools"></div></div><div id="map" aria-label="Mapa de exploración"></div><p id="map-load-status" role="status" hidden></p><h2 class="section">Jugadores visibles</h2><div class="grid" id="visible-players"></div>';
- $('#radar-tools').append(button('Centrarme',async()=>{const fix=await locate();position=[fix.coords.latitude,fix.coords.longitude];renderOwn(true);}),button('Compartir ubicación',shareForm,'primary'),button('Activar Ghost Mode',ghost),button('Eventos',events));
+ main.innerHTML='<div class="roam-heading row between"><h1>Free Roam</h1><span class="chip" id="radar-state">'+(share?'Ubicación compartida':'Ghost Mode')+'</span></div><section class="roam-map"><div id="map" aria-label="Mapa de exploración"></div><div class="roam-compass" aria-hidden="true">▲ <b>N</b></div><div class="roam-location" id="roam-location"></div></section><p id="map-load-status" role="status" hidden></p><div class="row roam-tools" id="radar-tools"></div><div class="row between section"><h2>Jugadores cercanos</h2><label>Radio <select id="roam-radius">'+[5,10,25,50].map(km=>opt(km,km+' km',km===nearbyRadius)).join('')+'</select></label></div><p id="roam-origin"></p><div class="grid" id="visible-players"></div>';
+ const controls=$('#radar-tools');
+ controls.append(button('Mi ubicación',async()=>{
+  const fix=await locate();
+  position=[fix.coords.latitude,fix.coords.longitude];
+  positionAccuracy=fix.coords.accuracy;
+  positionAt=fix.timestamp;
+  if(generation!==radarGeneration||route()!=='radar')return;
+  renderOwn(true);
+  await updateRadar();
+ },'primary'),button('Eventos',events));
+ if(!demo)controls.append(button('Compartir ubicación',shareForm),button('Activar Ghost Mode',ghost));
+ $('#roam-radius').onchange=event=>{
+  nearbyRadius=Number(event.target.value);
+  updateRadar().catch(error=>toast(error.message));
+ };
+ $('#roam-location').textContent=position?'● Tú en el mapa':'Exploración · Santiago';
  try{
   const L=await loadMap();
   if(generation!==radarGeneration||route()!=='radar')return;
-  map=L.map('map',{minZoom:2,maxZoom:19}).setView(position||[0,0],position?13:2);
+  map=L.map('map',{minZoom:3,maxZoom:19,zoomControl:false}).setView(position||radarOrigin,position?14:12);
+  L.control.zoom({position:'bottomright'}).addTo(map);
+  L.control.scale({imperial:false,position:'bottomleft'}).addTo(map);
   const tileStatus=$('#map-load-status');
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
    maxZoom:19,
@@ -316,35 +336,63 @@ async function radar(){
   }).addTo(map);
   radarLayer=L.layerGroup().addTo(map);
   if(position)renderOwn(false);
+  map.on('moveend',()=>{if(!position)updateRadar().catch(()=>{});});
  }catch(error){if(generation===radarGeneration&&$('#map'))$('#map').textContent=error.message;}
  if(generation===radarGeneration)await updateRadar();
 }
 function renderOwn(center){
  if(!map||!position)return;
+ const L=window.L;
  if(ownMarker)ownMarker.setLatLng(position);
- else ownMarker=window.L.circleMarker(position,{radius:8,color:'#43d9ed',fillOpacity:0.9}).addTo(map).bindTooltip('Tu ubicación');
- if(center)map.setView(position,13);
+ else ownMarker=L.marker(position,{
+  zIndexOffset:1000,
+  keyboard:true,
+  alt:'Tu ubicación',
+  icon:L.divIcon({className:'roam-pin',html:'<span></span>',iconSize:[24,24],iconAnchor:[12,12]})
+ }).addTo(map).bindTooltip('Estás aquí',{permanent:true,direction:'top',offset:[0,-13],className:'roam-pin-label'});
+ if(Number.isFinite(positionAccuracy)){
+  if(!accuracyRing)accuracyRing=L.circle(position,{interactive:false,color:'#41e7ff',weight:1,fillOpacity:.11}).addTo(map);
+  accuracyRing.setLatLng(position).setRadius(positionAccuracy);
+ }
+ const label=$('#roam-location');
+ if(label)label.textContent='● Tú en el mapa'+(Number.isFinite(positionAccuracy)?' · ±'+Math.max(1,Math.round(positionAccuracy))+' m':'');
+ if(center)map.setView(position,15);
+}
+function distanceKm(from,to){
+ const radians=value=>value*Math.PI/180;
+ const latDelta=radians(to[0]-from[0])/2;
+ const lonDelta=radians(to[1]-from[1])/2;
+ const hav=Math.sin(latDelta)**2+Math.cos(radians(from[0]))*Math.cos(radians(to[0]))*Math.sin(lonDelta)**2;
+ return 12742*Math.asin(Math.sqrt(Math.min(1,hav)));
 }
 async function updateRadar(){
  const list=$('#visible-players');
  if(!list)return;
  const rows=await api('radar');
  if($('#visible-players')!==list)return;
+ const center=map?.getCenter();
+ const origin=position||(center?[center.lat,center.lng]:radarOrigin);
+ $('#roam-origin').textContent=position?'Ordenados por distancia aproximada a tu posición.':'Cerca del centro del mapa. Usa «Mi ubicación» para buscar a tu alrededor.';
+ const nearby=rows.filter(row=>row.player!==state.profile.id&&Number.isFinite(row.lat)&&Number.isFinite(row.lon))
+  .map(row=>({...row,distance:distanceKm(origin,[row.lat,row.lon])}))
+  .filter(row=>row.distance<=nearbyRadius)
+  .sort((a,b)=>a.distance-b.distance);
  radarLayer?.clearLayers();
  list.replaceChildren();
- for(const row of rows.filter(r=>r.player!==state.profile.id)){
+ for(const row of nearby){
   const card=playerCard({id:row.player,name:row.name,avatar:row.avatar,availability:row.availability});
   const info=document.createElement('p');
-  info.textContent=(row.mode==='public'?'Zona aproximada · ':'Ubicación autorizada · ')+new Date(row.updated*1000).toLocaleTimeString('es-CL',{hour:'2-digit',minute:'2-digit'});
+  const distance=row.distance<1?'Menos de 1 km':'Aprox. '+Math.round(row.distance)+' km';
+  info.textContent=distance+' · '+(row.mode==='public'?'Zona aproximada · ':'Ubicación autorizada · ')+new Date(row.updated*1000).toLocaleTimeString('es-CL',{hour:'2-digit',minute:'2-digit'});
   card.insertBefore(info,card.lastChild);
   list.append(card);
   if(!radarLayer)continue;
   const tooltip=document.createElement('span');tooltip.textContent=row.name;
   const marker=row.mode==='public'?window.L.rectangle([[row.lat-.025,row.lon-.025],[row.lat+.025,row.lon+.025]],{color:'#f542a7',fillOpacity:.25}):window.L.circleMarker([row.lat,row.lon],{radius:7,color:'#8247e5',fillOpacity:.8});
   marker.addTo(radarLayer).bindTooltip(tooltip);
-  card.append(button('Ver en el mapa',()=>map.setView([row.lat,row.lon],row.mode==='public'?11:14)));
+  card.append(button('Ver en el mapa',()=>map.setView([row.lat,row.lon],row.mode==='public'?12:15)));
  }
- if(!list.childElementCount)list.innerHTML=empty('Aún no hay jugadores visibles para ti.');
+ if(!list.childElementCount)list.innerHTML=empty('No hay jugadores visibles en este radio.');
 }
 function shareForm(){
  const modes=[...(state.profile.adult?[['public','Free Roam · zona aproximada']]:[]),...(state.crews.length?[['crew','Crew Only · Crew elegida']]:[]),['friends','Friends Only · zona aproximada'],...(state.contacts.some(p=>p.accepted)?[['custom','Custom · ubicación exacta con un amigo']]:[])];
@@ -361,6 +409,7 @@ function shareForm(){
   const config={mode:data.mode,id:data.id||'',duration:Number(data.duration)};
   position=[fix.coords.latitude,fix.coords.longitude];
   positionAt=fix.timestamp;
+  positionAccuracy=fix.coords.accuracy;
   await act('location',{...config,lat:position[0],lon:position[1]});
   stopWatch();
   share={...config,end:Date.now()+config.duration*1000,last:Date.now()};
@@ -389,6 +438,7 @@ function publishPosition(){
 }
 function updatePosition(fix){
  positionAt=fix.timestamp;
+ positionAccuracy=fix.coords.accuracy;
  position=[fix.coords.latitude,fix.coords.longitude];
  renderOwn(false);publishPosition();
 }
@@ -400,7 +450,7 @@ async function ghost(){
 }
 async function draw(){
  if(!state)return;
- if(map){map.remove();map=null;radarLayer=null;ownMarker=null;}
+ if(map){map.remove();map=null;radarLayer=null;ownMarker=null;accuracyRing=null;}
  const current=route();
  nav.hidden=false;$('#quick').hidden=false;
  nav.innerHTML=tabs.map(([id,icon,label])=>'<a href="#'+id+'" '+(current===id?'aria-current="page"':'')+'><b aria-hidden="true">'+icon+'</b>'+label+'</a>').join('');
@@ -543,6 +593,7 @@ function demoApi(path,body){
   if(player&&['suspend','restore'].includes(body.command))player.suspended=body.command==='suspend';
   return {};
  }
- if(['search','radar','events','messages','notifications'].includes(route))return [];
+ if(route==='radar')return [{player:'demo-player',name:'Nómada',avatar:'🦊',lat:-33.425,lon:-70.675,mode:'public',updated:Math.floor(Date.now()/1000)}];
+ if(['search','events','messages','notifications'].includes(route))return [];
  throw new Error('Esta acción requiere una cuenta de jugador.');
 }
